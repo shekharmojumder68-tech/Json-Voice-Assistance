@@ -1,0 +1,76 @@
+/*
+ * kws.h.example  ->  rename to kws.h when your model is ready, and uncomment
+ * #define USE_KWS in config.h.
+ *
+ * What this is: the ONLY way to get Bangla voice commands fully offline on a
+ * classic ESP32. Full speech recognition will not fit, but 3 fixed keywords
+ * ("সময়", "অ্যালার্ম", "নাম") train fine as a ~1 second keyword-spotting model.
+ *
+ * How to train it (about an hour, free):
+ *   1. edgeimpulse.com -> new project -> "Audio" / keyword spotting
+ *   2. Target device: Espressif ESP-EYE (ESP32). Sample rate 16000 Hz,
+ *      window 1000 ms, window increase 500 ms.
+ *   3. Record yourself: 3 keywords + "unknown" (other Bangla words) +
+ *      "noise" (fan, silence, TV). 2-3 minutes per class is enough.
+ *   4. DSP: MFCC. Model: small 1D CNN, keep it under ~100 kB (no PSRAM here).
+ *   5. Deploy -> "Arduino library" -> drop the .zip into Arduino IDE
+ *      (Sketch > Include Library > Add .ZIP Library).
+ *   6. Rename this file to kws.h and fix the #include below to the library
+ *      name Edge Impulse gave you.
+ */
+
+#ifndef KWS_H
+#define KWS_H
+
+#include <your-project-name_inferencing.h>   // <-- from Edge Impulse
+#include <AudioTools.h>
+#include "config.h"
+
+// Must match the mic pin config in the .ino
+extern audio_tools::I2SStream mic;
+
+static int16_t kws_buf[EI_CLASSIFIER_RAW_SAMPLE_COUNT];
+
+// Grabs one audio window and returns 0 = nothing, 1 = time, 2 = alarm, 3 = name
+int kwsListenOnce() {
+  audio_tools::I2SConfig cfg;
+  cfg.sample_rate = EI_CLASSIFIER_FREQUENCY;
+  cfg.bits_per_sample = 16;
+  cfg.channels = 2;
+  cfg.port_no = 1;
+  cfg.rx_tx_mode = audio_tools::RX_MODE;   // mic is input only
+  cfg.pin_bck = MIC_BCK;
+  cfg.pin_ws = MIC_WS;
+  cfg.pin_data = MIC_SD;
+  mic.begin(cfg);
+
+  size_t want = EI_CLASSIFIER_RAW_SAMPLE_COUNT;
+  size_t got = 0;
+  int16_t stereo[512];
+  while (got < want) {
+    size_t n = mic.readBytes((uint8_t *)stereo, sizeof(stereo));
+    if (n < 4) continue;
+    size_t frames = n / 4;
+    for (size_t i = 0; i < frames && got < want; i++) {
+      kws_buf[got++] = (int16_t)(((int32_t)stereo[2 * i] + (int32_t)stereo[2 * i + 1]) / 2);
+    }
+  }
+  mic.end();
+
+  signal_t signal;
+  if (numpy::signal_from_buffer(kws_buf, want, &signal) != 0) return 0;
+
+  ei_impulse_result_t result = {0};
+  if (run_classifier(&signal, &result, false) != EI_IMPULSE_OK) return 0;
+
+  for (size_t i = 0; i < EI_CLASSIFIER_LABEL_COUNT; i++) {
+    if (result.classification[i].value < 0.70) continue;
+    const char *label = ei_classifier_inferencing_categories[i];
+    if (!strcmp(label, "somoy")) return 1;
+    if (!strcmp(label, "alarm")) return 2;
+    if (!strcmp(label, "nam")) return 3;
+  }
+  return 0;
+}
+
+#endif

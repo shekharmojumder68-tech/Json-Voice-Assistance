@@ -1,0 +1,1 @@
+Run  python tools/make_clips.py --name টুকু  and the Bangla clips land in this folder. Then upload the whole data/ folder to the board's LittleFS.

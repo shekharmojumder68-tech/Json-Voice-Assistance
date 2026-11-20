@@ -1,0 +1,28 @@
+# Fly.io config. Deploy from the repo root:
+#   fly launch --no-deploy --copy-config --name bangla-voice-backend
+#   fly secrets set SARVAM_API_KEY=... DEVICE_KEY=...
+#   fly deploy
+#
+# min_machines_running = 1 keeps one instance warm, so there is no cold start
+# (a free Fly account gets a small monthly allowance; 256 MB is enough).
+app = "bangla-voice-backend"
+primary_region = "sin"
+
+[build]
+  dockerfile = "deploy/Dockerfile"
+
+[env]
+  LANG_CODE = "bn-IN"
+  TIMEZONE = "Asia/Kolkata"
+
+[http_service]
+  internal_port = 8000
+  force_https = true
+  auto_stop_machines = "stop"
+  auto_start_machines = true
+  min_machines_running = 1
+
+[[vm]]
+  memory = "256mb"
+  cpu_kind = "shared"
+  cpus = 1
