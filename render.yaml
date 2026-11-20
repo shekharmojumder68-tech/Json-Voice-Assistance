@@ -1,0 +1,23 @@
+# Render blueprint - push this repo to GitHub, then "New > Blueprint" and pick it.
+# Free plan sleeps after ~15 min idle, and the first request afterwards takes
+# 30-50 s. For a voice assistant that means the first question of the day fails
+# once. Fix: keep-alive ping (cron-job.org every 10 min on /health) or a paid
+# instance, or use Fly.io with min_machines_running = 1.
+services:
+  - type: web
+    name: bangla-voice-backend
+    runtime: docker
+    dockerfilePath: ./deploy/Dockerfile
+    dockerContext: .
+    plan: free
+    region: singapore
+    healthCheckPath: /health
+    envVars:
+      - key: SARVAM_API_KEY
+        sync: false          # paste it in the Render dashboard, never in git
+      - key: DEVICE_KEY
+        sync: false          # same string as config.h
+      - key: LANG_CODE
+        value: bn-IN
+      - key: TIMEZONE
+        value: Asia/Kolkata
