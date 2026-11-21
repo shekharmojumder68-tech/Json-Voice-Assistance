@@ -196,14 +196,14 @@ async def think(text: str, system: str | None = None, max_tokens: int = 120) -> 
     return r.json()["choices"][0]["message"]["content"].strip()
 
 
-async def speak(text: str) -> bytes:
+async def speak(text: str, sample_rate: int | None = None) -> bytes:
     # bulbul:v2 accepts up to 500 characters per request
     payload = {
         "text": text[:490],
         "target_language_code": LANG,
         "speaker": TTS_SPEAKER,
         "model": TTS_MODEL,
-        "speech_sample_rate": SAMPLE_RATE,
+        "speech_sample_rate": sample_rate or SAMPLE_RATE,
         "enable_preprocessing": True,
     }
     r = await client.post(f"{BASE}/text-to-speech", headers=_headers(True), json=payload)
@@ -312,8 +312,9 @@ def _to_mp3(wav_bytes: bytes) -> bytes | None:
         return None
 
 
-async def streamed_answer(text: str) -> tuple[str, bytes, str]:
-    """Answer + audio. Returns (reply_text, audio_bytes, media_type)."""
+async def streamed_answer(text: str, want_mp3: bool = True) -> tuple[str, bytes, str]:
+    """Answer + audio. Returns (reply_text, audio_bytes, media_type).
+    want_mp3=False gives plain WAV, which needs no decoder on the board."""
     system = system_prompt_now()
     buf = ""
     sentences: list[str] = []
@@ -343,9 +344,10 @@ async def streamed_answer(text: str) -> tuple[str, bytes, str]:
 
     # each sentence becomes its own MP3 and the raw frames are joined, so the
     # last serial ffmpeg pass (~150-250 ms) disappears
-    encoded = [_to_mp3(part) for part in parts]
-    if encoded and all(encoded):
-        return " ".join(sentences), b"".join(encoded), "audio/mpeg"  # type: ignore[arg-type]
+    if want_mp3:
+        encoded = [_to_mp3(part) for part in parts]
+        if encoded and all(encoded):
+            return " ".join(sentences), b"".join(encoded), "audio/mpeg"  # type: ignore[arg-type]
 
     if len(parts) == 1:
         wav = parts[0]
@@ -572,14 +574,25 @@ async def clips_bin(request: Request) -> Response:
     if not SARVAM_KEY:
         raise HTTPException(500, "SARVAM_API_KEY is not set on the server")
 
+    want_wav = request.headers.get("x-audio-format", "").lower() == "wav"
+
     if not _clip_cache:
         texts = all_clip_texts()
         print(f"[clips] generating {len(texts)} clips, this takes a minute")
-        for name, text in texts.items():
-            wav = await speak(text)
-            mp3 = _wav_to_mp3(wav)
-            _clip_cache[name] = mp3 if mp3 else wav
-        _clip_format = "mp3" if _wav_to_mp3(await speak("এক")) else "wav"
+        if want_wav:
+            # 8 kHz mono WAV: ~700 kB for all clips, fits the 1 MB LittleFS, and
+            # needs no MP3 decoder on the board
+            for name, text in texts.items():
+                wav = await speak(text, sample_rate=8000)
+                # trim the silence around each word: ~30% smaller bundle
+                _clip_cache[name] = trim_silence(wav, keep_ms=40)
+            _clip_format = "wav"
+        else:
+            for name, text in texts.items():
+                wav = await speak(text)
+                mp3 = _wav_to_mp3(wav)
+                _clip_cache[name] = mp3 if mp3 else wav
+            _clip_format = "mp3" if _wav_to_mp3(await speak("এক")) else "wav"
         print(f"[clips] ready as {_clip_format}")
 
     fmt_byte = 1 if _clip_format == "mp3" else 0
@@ -662,7 +675,8 @@ async def ask(request: Request) -> Response:
         reply = "কিছু শুনতে পাইনি।"
     else:
         # fastest path: streamed LLM + per-sentence TTS, already MP3-encoded
-        reply, audio, media_type = await streamed_answer(text)
+        want_mp3 = request.headers.get("x-audio-format", "").lower() != "wav"
+        reply, audio, media_type = await streamed_answer(text, want_mp3=want_mp3)
 
     reply = ensure_bangla(reply)
     if not audio:                                       # short replies, or a fallback
